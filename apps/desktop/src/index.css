@@ -408,6 +408,13 @@ body[data-drop-into-toggle] .prosemirror-dropcursor-block {
   display: none;
 }
 
+/* Files dragged in from outside show where they'll land with their own mark (editor/blocks.tsx,
+   showFileDrop), which follows the drop rules; ProseMirror's cursor doesn't. */
+body[data-file-drop] .prosemirror-dropcursor-block,
+body[data-file-drop] .prosemirror-dropcursor-inline {
+  display: none;
+}
+
 /* Dark themes: the sidebar's inactive text (page rows, Import, Settings…) a little lighter than the
    theme's muted grey. From --ink, so every palette (and Black) keeps its own tint. */
 :root[data-theme="dark"] [data-sidebar] {

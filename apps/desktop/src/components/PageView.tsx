@@ -31,7 +31,7 @@ import { markQuietWrite } from "../lib/quiet";
 import { createDatabase } from "../database/useDatabase";
 import type { Editor as TiptapEditor } from "@tiptap/react";
 import { Editor } from "../editor/Editor";
-import { PageContext, dropFiles } from "../editor/blocks";
+import { PageContext, draggingFiles, dropFiles, fileDropTarget, showFileDrop } from "../editor/blocks";
 import { selectBlocksBetween } from "../editor/blockSelect";
 import { api, type NoteMeta } from "../lib/api";
 import { fileTitle, frontmatterTags, joinNote, pageTitle, patchFrontmatter, readFrontmatter, splitNote } from "../lib/frontmatter";
@@ -469,17 +469,25 @@ export function PageView(p: Props) {
         data-font={font}
         data-small={small || undefined}
         // Files dropped beside the text (its margins, the space below it, the title) still attach:
-        // at the line level with the pointer, before the first line or after the last.
+        // on a line of their own, by the line level with the pointer (see fileDropTarget).
+        onDragOver={(e) => {
+          const view = editorRef.current?.view;
+          if (!view || view.isDestroyed || !draggingFiles(e) || view.dom.contains(e.target as Node)) return;
+          e.preventDefault();
+          showFileDrop(view, fileDropTarget(view, e.clientX, e.clientY, true));
+        }}
+        onDragLeave={(e) => {
+          const view = editorRef.current?.view;
+          if (view && !e.currentTarget.contains(e.relatedTarget as Node | null)) showFileDrop(view, null);
+        }}
         onDrop={(e) => {
           const view = editorRef.current?.view;
           const files = Array.from(e.dataTransfer.files);
+          if (view) showFileDrop(view, null);
           // Taken already: by the editor itself, or a drop zone such as the icon picker's.
           if (e.defaultPrevented || !files.length || !view || view.isDestroyed) return;
           e.preventDefault();
-          const r = view.dom.getBoundingClientRect();
-          const pos =
-            e.clientY < r.top ? 0 : e.clientY > r.bottom ? null : view.posAtCoords({ left: Math.min(Math.max(e.clientX, r.left + 1), r.right - 1), top: e.clientY })?.pos;
-          void dropFiles(view, files, path, pos, true, true);
+          void dropFiles(view, files, path, fileDropTarget(view, e.clientX, e.clientY, true), true);
         }}
         // A drag that starts beside the text (its margins, the space below it) draws a box: the
         // blocks it crosses are selected, ready to delete, copy or move (see blockSelect.ts).

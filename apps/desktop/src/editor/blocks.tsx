@@ -1192,11 +1192,23 @@ export const ImageBlock = Image.extend({
           // anything else is attached (see FileAttachment).
           handleDrop: (view, event, _slice, moved) => {
             const files = Array.from(event.dataTransfer?.files ?? []);
+            showFileDrop(view, null);
             if (moved || !files.length) return false;
             event.preventDefault();
-            const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
-            void dropFiles(view, files, editor.storage.fileAttachment.page, at?.pos, false, true);
+            const at = fileDropTarget(view, event.clientX, event.clientY, dropsOnOwnLines(event.dataTransfer));
+            void dropFiles(view, files, editor.storage.fileAttachment.page, at, true);
             return true;
+          },
+          handleDOMEvents: {
+            // Where they'd land, as they're dragged over the page.
+            dragover: (view, event) => {
+              if (!view.dragging && draggingFiles(event)) showFileDrop(view, fileDropTarget(view, event.clientX, event.clientY, dropsOnOwnLines(event.dataTransfer)));
+              return false;
+            },
+            dragleave: (view, event) => {
+              if (!view.dom.contains(event.relatedTarget as Element | null)) showFileDrop(view, null);
+              return false;
+            },
           },
           handlePaste: (view, event) => {
             const files = Array.from(event.clipboardData?.files ?? []);
@@ -1212,19 +1224,103 @@ export const ImageBlock = Image.extend({
 });
 
 /**
- * Attaches dropped or pasted files at `pos`, where the cursor or the pointer is (or at the end of
- * the page with no `pos`). `beside`: dropped in the margin by a line, so they go after it, on a
- * line of their own. `dragged`: dragged in rather than pasted, which tells where their real names
- * are (see realPaths). See insertFiles.
+ * Attaches dropped or pasted files at `pos` (see fileDropTarget for drops; the cursor for pastes).
+ * `dropped`: dragged in rather than pasted, which tells where their real names are (see realPaths),
+ * and that the page shouldn't scroll. See insertFiles.
  */
-export async function dropFiles(view: EditorView, files: File[], page: string | null, pos?: number | null, beside = false, dragged = false) {
-  const { doc } = view.state;
-  let at = pos == null ? doc.content.size : Math.min(Math.max(0, pos), doc.content.size);
-  const $at = doc.resolve(at);
-  if (beside && $at.parent.isTextblock && $at.depth > 0) at = $at.after();
-  const paths = await realPaths(files, dragged);
-  return insertFiles(view, files, at, page, paths);
+export async function dropFiles(view: EditorView, files: File[], page: string | null, pos: number, dropped = false) {
+  const paths = await realPaths(files, dropped);
+  return insertFiles(view, files, Math.min(Math.max(0, pos), view.state.doc.content.size), page, paths, dropped);
 }
+
+/** Whether a line holds only attached files (and spaces between them). */
+const onlyFiles = (line: PMNode) => {
+  let files = 0;
+  let other = false;
+  line.forEach((c) => {
+    if (c.type.name === "fileAttachment") files++;
+    else if (!c.isText || c.text!.trim()) other = true;
+  });
+  return files > 0 && !other;
+};
+
+/**
+ * Where files dropped at (x, y) go: a position in a line (they join its text there) or between two
+ * blocks (a line of their own). On a line of text, its middle third puts them in the line at the
+ * pointer, and its top or bottom third on a new line above or below it. On any other line (files
+ * only, a heading, code) the upper half puts them above it and the lower half below it, as it does
+ * everywhere with `ownLine`: in the margin, or files that each get a line (see dropsOnOwnLines). On
+ * an empty line they fill it.
+ */
+export function fileDropTarget(view: EditorView, x: number, y: number, ownLine = false): number {
+  const { doc } = view.state;
+  const r = view.dom.getBoundingClientRect();
+  if (y < r.top) return 0;
+  if (y > r.bottom) return doc.content.size;
+  const hit = view.posAtCoords({ left: Math.min(Math.max(x, r.left + 1), r.right - 1), top: y });
+  if (!hit) return doc.content.size;
+  const $pos = doc.resolve(hit.pos);
+  const line = $pos.parent;
+  // A toggle's title puts them inside the toggle (see placeFile); an empty line takes them.
+  if (!line.isTextblock || $pos.depth === 0 || line.type.name === "detailsSummary" || !line.content.size) return hit.pos;
+  const dom = view.nodeDOM($pos.before());
+  if (!(dom instanceof HTMLElement)) return hit.pos;
+  const box = dom.getBoundingClientRect();
+  const inText = !ownLine && line.type.name === "paragraph" && !onlyFiles(line);
+  const edge = inText ? box.height / 3 : box.height / 2;
+  if (y < box.top + edge) return $pos.before();
+  if (y >= box.bottom - edge) return $pos.after();
+  return hit.pos;
+}
+
+/**
+ * Shows where files dragged over the page would go (fileDropTarget's `pos`): a caret in a line, or
+ * a line between blocks (on a toggle's title: under it, at the top of the toggle). Null hides it.
+ * It replaces ProseMirror's drop cursor, which doesn't know these rules.
+ */
+export function showFileDrop(view: EditorView, pos: number | null) {
+  let mark = document.querySelector<HTMLElement>(".file-drop-mark");
+  document.body.toggleAttribute("data-file-drop", pos !== null);
+  if (pos === null || view.isDestroyed) return mark?.remove();
+  if (!mark) {
+    mark = document.createElement("div");
+    mark.className = "file-drop-mark pointer-events-none fixed z-50 rounded-full bg-[var(--blue)]";
+    document.body.append(mark);
+  }
+  const $pos = view.state.doc.resolve(pos);
+  const rectOf = (at: number) => (view.nodeDOM(at) as HTMLElement | null)?.getBoundingClientRect?.();
+  let box: { left: number; width: number; top: number; height: number };
+  if ($pos.parent.type.name === "detailsSummary") {
+    const r = rectOf($pos.before());
+    box = r ? { left: r.left, width: r.width, top: r.bottom, height: 3 } : { left: 0, width: 0, top: -10, height: 0 };
+  } else if ($pos.parent.isTextblock && $pos.parent.content.size) {
+    const c = view.coordsAtPos(pos);
+    box = { left: c.left - 1, width: 2, top: c.top, height: Math.max(16, c.bottom - c.top) };
+  } else if ($pos.parent.isTextblock) {
+    // An empty line, which they fill: a line along it.
+    const r = rectOf($pos.before());
+    box = r ? { left: r.left, width: r.width, top: r.top + r.height / 2 - 1, height: 3 } : { left: 0, width: 0, top: -10, height: 0 };
+  } else {
+    const after = $pos.nodeAfter && rectOf(pos);
+    const before = $pos.nodeBefore && rectOf(pos - $pos.nodeBefore.nodeSize);
+    const r = after ?? before ?? view.dom.getBoundingClientRect();
+    const top = after && before ? (before.bottom + after.top) / 2 : after ? after.top - 2 : r.bottom + 1;
+    box = { left: r.left, width: r.width, top: top - 1, height: 3 };
+  }
+  Object.assign(mark.style, { left: `${box.left}px`, width: `${box.width}px`, top: `${box.top}px`, height: `${box.height}px` });
+}
+
+/** Whether a drag carries files from outside the page (Finder, another app). */
+export const draggingFiles = (e: DragEvent | React.DragEvent) => !!e.dataTransfer?.types.includes("Files");
+
+/**
+ * Whether dragged-in files each take a line of their own wherever they're dropped: several at once,
+ * or pictures (blocks). Readable while dragging: the files' types are, their contents aren't yet.
+ */
+export const dropsOnOwnLines = (data: DataTransfer | null) => {
+  const files = Array.from(data?.items ?? []).filter((i) => i.kind === "file");
+  return files.length > 1 || (files.length > 0 && files.every((i) => showsAsImage(i.type)));
+};
 
 /**
  * Puts `node` in the page at `pos`, returning the position just after it. A file (an inline chip)
@@ -1320,7 +1416,7 @@ async function realPaths(files: File[], dragged: boolean): Promise<(string | nul
  * file goes in the line at `pos`; several, each on a line of its own. A file with a known path
  * (`paths`, dragged from Finder) is copied from it, under its own name.
  */
-async function insertFiles(view: EditorView, files: File[], pos: number, page: string | null, paths: (string | null)[] = []) {
+async function insertFiles(view: EditorView, files: File[], pos: number, page: string | null, paths: (string | null)[], dropped: boolean) {
   const ownLine = files.length > 1;
   // All of them under the heading where they land, in its folder.
   const section = headingAbove(view.state.doc, pos);
@@ -1349,7 +1445,8 @@ async function insertFiles(view: EditorView, files: File[], pos: number, page: s
     pos = placeFile(tr, node, Math.min(pos, tr.doc.content.size), ownLine);
     // The cursor waits after it (at the end of its line), so typing carries on from there.
     if (node.isInline) tr.setSelection(Selection.near(tr.doc.resolve(ownLine ? pos - 1 : pos), -1));
-    view.dispatch(tr.scrollIntoView());
+    // A paste scrolls to the cursor; a drop stays where it is: what was dropped is already in view.
+    view.dispatch(dropped ? tr : tr.scrollIntoView());
   }
 }
 
