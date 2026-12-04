@@ -29,15 +29,13 @@ type Props = {
 
 /**
  * The tab strip, always shown above the page: back / forward, one tab per open page or terminal,
- * and + (a new tab, or a terminal). The active tab takes the page's colour so it reads as part of
- * the page below it.
+ * and + for a new tab (a terminal: ⌃` or a tab's right-click menu). The active tab takes the page's
+ * colour so it reads as part of the page below it.
  */
 export function TabBar(props: Props) {
   const { tabs, active, notes, inset, onSelect, onClose, onNew, onNewTerminal, onBack, onForward, onShowSidebar, onPeekSidebar } = props;
   // Right-clicking a tab: which one, and where.
   const [menu, setMenu] = useState<{ i: number; at: DOMRect } | null>(null);
-  // The + button's menu, under it.
-  const [adding, setAdding] = useState<HTMLElement | null>(null);
   const { views } = useContributions();
   const run = (f: (i: number) => void) => () => (menu && f(menu.i), setMenu(null));
   const terminalTabs = tabs.filter((t) => isTerminalPath(t.path));
@@ -127,22 +125,11 @@ export function TabBar(props: Props) {
             </div>
           );
         })}
-        <button
-          onClick={(e) => setAdding(e.currentTarget)}
-          title="New tab or terminal"
-          className={`grid w-10 shrink-0 place-items-center hover:bg-hover hover:text-ink ${adding ? "bg-hover text-ink" : "text-muted"}`}
-        >
+        <button onClick={onNew} title="New tab (⌘T)" className="grid w-10 shrink-0 place-items-center text-muted hover:bg-hover hover:text-ink">
           <Plus size={16} />
         </button>
         <div data-tauri-drag-region className="min-w-4 flex-1" />
       </div>
-
-      {adding && (
-        <Popover anchor={adding} onClose={() => setAdding(null)} className="w-52 p-1">
-          <MenuItem icon={<FileText size={15} />} label="New tab" hint="⌘T" onClick={() => (setAdding(null), onNew())} />
-          <MenuItem icon={<SquareTerminal size={15} />} label="New terminal" hint="⌃`" onClick={() => (setAdding(null), onNewTerminal())} />
-        </Popover>
-      )}
 
       {menu && (
         <Popover anchor={menu.at} onClose={() => setMenu(null)} className="w-52 p-1">

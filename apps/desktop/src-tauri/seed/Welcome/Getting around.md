@@ -37,7 +37,7 @@ Drag the sidebar's right edge to resize it. `⌘\` hides it. While it's hidden, 
 
 ## Tabs and terminals
 
-Each page opens in a tab at the top of the window. Click `+` there for **New tab**, which shows the same page again (`⌘T`), or **New terminal** (`Ctrl` + backtick). Right-click a tab to close it, the others or the ones to its right; a middle-click closes it too.
+Each page opens in a tab at the top of the window. Click `+` there for a new tab, which shows the same page again (`⌘T`). For a terminal tab, press `Ctrl` + backtick, or right-click a tab and choose **New terminal**. Right-click a tab to close it, the others or the ones to its right; a middle-click closes it too.
 
 To see two pages side by side, `⌥`-click a page in the sidebar, or right-click it and choose **Open side by side**. It opens on the right, beside the page you're on, and you can write in both. Links you click on the right side open there. Drag the line between them to share the width (double-click it for half and half), and click `×` on the right side to close it. **Open as full page** (the arrows next to `×`) moves it into the tab.
 
