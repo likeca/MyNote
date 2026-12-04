@@ -300,6 +300,15 @@ export default function App() {
       return { list, active: list.indexOf(t.list[i]) };
     });
 
+  /** Moves tab `from` to place `to`; the same tab stays active. */
+  const moveTab = (from: number, to: number) =>
+    setTabs((t) => {
+      const list = [...t.list];
+      const [tab] = list.splice(from, 1);
+      list.splice(to, 0, tab);
+      return { list, active: list.indexOf(t.list[t.active]) };
+    });
+
   /** Writes `order` values into pages' frontmatter (null removes it). */
   const writeOrders = async (writes: Record<string, number | null>) => {
     for (const [page, order] of Object.entries(writes)) {
@@ -645,6 +654,7 @@ export default function App() {
               onClose={closeTab}
               onCloseOthers={(i) => keepTabs(i, (k) => k === i)}
               onCloseRight={(i) => keepTabs(i, (k) => k <= i)}
+              onMove={moveTab}
               onNew={newPageTab}
               onNewTerminal={openTerminal}
               onBack={activeTab && activeTab.index > 0 ? () => go(-1) : undefined}
@@ -660,6 +670,7 @@ export default function App() {
             <PageView
               key={vault.path}
               path={pagePath}
+              tabKey={activeTab?.id}
               historyOpen={history}
               favorite={favorites.includes(pagePath)}
               onToggleFavorite={() => toggleFavorite(pagePath)}

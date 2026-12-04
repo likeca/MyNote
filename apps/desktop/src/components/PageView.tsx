@@ -52,6 +52,8 @@ type Props = {
   path: string;
   /** "peek" renders the compact side panel used for database rows; "split", the right side of a split view. */
   mode?: "page" | "peek" | "split";
+  /** The tab it shows: each tab keeps its own place on each page (two tabs can show the same page). */
+  tabKey?: number;
   historyOpen?: boolean;
   favorite?: boolean;
   onToggleFavorite?: () => void;
@@ -71,8 +73,35 @@ type Doc = { frontmatter: string; body: string };
 const titleOf = fileTitle;
 const parentOf = (path: string) => (path.includes("/") ? `${path.slice(0, path.lastIndexOf("/"))}.md` : null);
 
-/** Where each page was scrolled to, so going back to it (tabs, back, sidebar) shows the same place. */
-const scrollPositions = new Map<string, number>();
+/**
+ * Where a page was scrolled to: `pos`, the text at the top of the view, and `offset`, how far below
+ * the view's top it sat, so the same text comes back even when what's above it is drawn taller or
+ * shorter by then (images, code output); `top`, the scroll offset, for the page's head above the
+ * text, or before the text is on screen.
+ */
+type Place = { top: number; pos: number | null; offset: number };
+const AT_TOP: Place = { top: 0, pos: null, offset: 0 };
+
+/**
+ * Where pages were scrolled to, so going back to one (tabs, back, sidebar) shows the same place: in
+ * each tab (`placeKey`), and in any tab (the path alone), for a tab that hasn't shown the page yet.
+ */
+const places = new Map<string, Place>();
+const placeKey = (tab: Props["tabKey"], path: string) => `${tab ?? ""}\n${path}`;
+const placeOf = (tab: Props["tabKey"], path: string) => places.get(placeKey(tab, path)) ?? places.get(path) ?? null;
+
+/** Where the scroller `el` is, with `view` (its page's text, if on screen) for the text at its top. */
+function placeIn(el: HTMLElement, view: TiptapEditor["view"] | null): Place {
+  const top = el.scrollTop;
+  if (!view?.dom.isConnected || !el.contains(view.dom)) return { top, pos: null, offset: 0 };
+  const box = el.getBoundingClientRect();
+  const text = view.dom.getBoundingClientRect();
+  // The page's head (icon, title) at the top of the view, or no text yet: the scroll offset says it.
+  if (text.top >= box.top || text.bottom <= box.top) return { top, pos: null, offset: 0 };
+  const hit = view.posAtCoords({ left: text.left + Math.min(40, text.width / 2), top: box.top + 1 });
+  if (!hit) return { top, pos: null, offset: 0 };
+  return { top, pos: hit.pos, offset: view.coordsAtPos(hit.pos).top - box.top };
+}
 
 /**
  * Whether the page view at `root` takes the page's shortcuts (⌘A, ⌘F): the one the cursor is in;
@@ -168,9 +197,29 @@ export function PageView(p: Props) {
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
 
   const scroller = useRef<HTMLDivElement>(null);
-  /** The scroll position to go to once the page just loaded is on screen. */
-  const restoreTo = useRef<number | null>(null);
+  /** Where to go once the page just loaded is on screen (see Place). */
+  const restoreTo = useRef<Place | null>(null);
+  /** While a place is being restored: its own scrolling isn't a place to keep. */
+  const restoring = useRef(false);
+  /** Bumped to restore a tab's place on the page already shown (see the tab effect below). */
+  const [restoreTick, setRestoreTick] = useState(0);
   const pathRef = useRef(p.path);
+  /** The tab being switched to (the next page loads for it)… */
+  const tabRef = useRef(p.tabKey);
+  /** …and the tab whose page is on screen: the last tab's, until the next tab's page has loaded. */
+  const shownTab = useRef(p.tabKey);
+  /** Where this view is scrolled to now (null before it's on screen). */
+  const placeHere = () => {
+    const editor = editorRef.current;
+    return scroller.current ? placeIn(scroller.current, editor && !editor.isDestroyed ? editor.view : null) : null;
+  };
+  /** Remembers where the page is scrolled to, for this tab and for the page. */
+  const keepPlace = () => {
+    const here = restoring.current ? null : placeHere();
+    if (!here) return;
+    places.set(placeKey(shownTab.current, pathRef.current), here);
+    places.set(pathRef.current, here);
+  };
   const fm = useRef("");
   const body = useRef("");
   const lastWritten = useRef<string | null>(null);
@@ -226,10 +275,13 @@ export function PageView(p: Props) {
     Promise.all([api.readNote(path), api.backlinks(path).catch(() => [])])
       .then(([content, links]) => {
         if (cancelled) return;
+        // The page being left: where it's scrolled to now (what's above may have changed since you scrolled).
+        keepPlace();
         pathRef.current = path; // saves go to this page from now on
+        shownTab.current = tabRef.current;
         setShownPath(path);
         // Where you left it; a new page (or one opened from a search, which goes to the match) at its top.
-        restoreTo.current = hasFindRequest(path) ? 0 : (scrollPositions.get(path) ?? 0);
+        restoreTo.current = hasFindRequest(path) ? AT_TOP : (placeOf(tabRef.current, path) ?? AT_TOP);
         setTitle(pageTitle(path, splitNote(content).frontmatter));
         setBacklinks(links);
         load(content);
@@ -302,29 +354,71 @@ export function PageView(p: Props) {
     };
   }, [p.mode, p.path, shownPath, editorKey, doc === null || doc === "missing"]);
 
-  // Back on a page: where it was scrolled to. Its blocks (toggles, images, databases) can take a
-  // few frames to reach full height, so it keeps trying for a moment, until you scroll yourself.
+  // Back on a page: to where it was scrolled. Pinned to the text that was at the top of the view, it
+  // stays there while the page settles (images, code output, toggles and the like drawn taller or
+  // shorter than at first), for a few seconds or until you scroll, click or type yourself.
   useLayoutEffect(() => {
-    const target = restoreTo.current;
+    const place = restoreTo.current;
     const el = scroller.current;
-    if (target === null || !el) return;
+    if (!place || !el) return;
     restoreTo.current = null;
-    el.scrollTop = target;
-    if (Math.abs(el.scrollTop - target) <= 1) return;
+    // This tab's place on the page from now on, even if it's never scrolled here.
+    places.set(placeKey(shownTab.current, pathRef.current), place);
+    restoring.current = true;
+    const until = performance.now() + (place.pos === null ? 1000 : 3000);
     let frame = 0;
-    let tries = 0;
+    /** Where this restore last scrolled to: a scroll anywhere else is someone else's (see moved). */
+    let mine = el.scrollTop;
+    /** Scrolls to the place; with no text to pin to, whether the scroll offset is reached. */
+    const pin = () => {
+      const editor = editorRef.current;
+      const view = editor && !editor.isDestroyed ? editor.view : null;
+      if (place.pos !== null && view?.dom.isConnected && el.contains(view.dom)) {
+        const at = view.coordsAtPos(Math.min(place.pos, view.state.doc.content.size));
+        const off = at.top - el.getBoundingClientRect().top - place.offset;
+        if (Math.abs(off) >= 1) el.scrollTop += off;
+        mine = el.scrollTop;
+        return false;
+      }
+      el.scrollTop = place.top;
+      mine = el.scrollTop;
+      return place.pos === null && Math.abs(mine - place.top) <= 1;
+    };
     const events = ["wheel", "pointerdown", "keydown", "touchstart"] as const;
-    const off = () => events.forEach((t) => window.removeEventListener(t, stop, true));
-    const stop = () => (cancelAnimationFrame(frame), off());
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      events.forEach((t) => window.removeEventListener(t, stop, true));
+      el.removeEventListener("scroll", moved);
+      restoring.current = false;
+    };
+    // Scrolled by something else (the outline, a jump to a match, another script): that place wins.
+    const moved = () => {
+      if (Math.abs(el.scrollTop - mine) <= 1) return;
+      stop();
+      keepPlace();
+    };
     events.forEach((t) => window.addEventListener(t, stop, true));
+    el.addEventListener("scroll", moved, { passive: true });
     const step = () => {
-      el.scrollTop = target;
-      if (Math.abs(el.scrollTop - target) <= 1 || ++tries > 60) return off();
+      if (pin() || performance.now() > until) return stop();
       frame = requestAnimationFrame(step);
     };
-    frame = requestAnimationFrame(step);
+    step();
     return stop;
-  }, [editorKey, shownPath]);
+  }, [editorKey, shownPath, restoreTick]);
+
+  // Another tab: each keeps its own place on each page. Showing the same page as the last tab, nothing
+  // loads, so its place there is restored now; a different page restores it once loaded (above).
+  useLayoutEffect(() => {
+    if (tabRef.current === p.tabKey) return;
+    const here = placeHere();
+    if (here && !restoring.current) places.set(placeKey(shownTab.current, pathRef.current), here);
+    tabRef.current = p.tabKey;
+    if (p.path !== pathRef.current) return;
+    shownTab.current = p.tabKey;
+    restoreTo.current = placeOf(p.tabKey, p.path) ?? here ?? AT_TOP;
+    setRestoreTick((n) => n + 1);
+  }, [p.tabKey, p.path]);
 
   const patch = (values: Record<string, unknown>) => {
     fm.current = patchFrontmatter(fm.current, values);
@@ -465,7 +559,7 @@ export function PageView(p: Props) {
       <div
         ref={scroller}
         className="h-full overflow-y-auto"
-        onScroll={(e) => scrollPositions.set(pathRef.current, e.currentTarget.scrollTop)}
+        onScroll={() => keepPlace()}
         data-font={font}
         data-small={small || undefined}
         // Files dropped beside the text (its margins, the space below it, the title) still attach:
